@@ -466,3 +466,43 @@ async function showSaved() {
   if (!tasks.length) $("saved").append(el("p", { textContent: "Nothing saved yet." }));
 }
 showSaved();
+
+
+// Themes: a three-position switch. Green is the original look (follows the Mac's light or dark setting)
+const THEMES = ["light", "green", "dark"];
+const STEPS = [1, 2, 1, 0]; // middle, right, middle, left, then repeat
+let step = 0;
+
+document.head.append(el("style", { textContent:
+  ':root[data-theme="light"]{color-scheme:light;--bg:#ffffff;--fg:#1c1c1e;--mute:#5f6368;--line:#d5d7da;--go:#1a5fd0}' +
+  ':root[data-theme="dark"]{color-scheme:dark;--bg:#121212;--fg:#ececec;--mute:#a0a0a0;--line:#383838;--go:#8ab4f8}' +
+  '.theme{position:fixed;top:1rem;right:1rem;width:6rem;height:2rem;padding:0;display:grid;grid-template-columns:repeat(3,1fr);place-items:center;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--mute);font:inherit;z-index:2}' +
+  '.theme i{position:absolute;top:2px;left:2px;width:calc((6rem - 6px)/3);height:calc(2rem - 6px);border-radius:99px;background:var(--go)}' +
+  '.theme span{position:relative;font-size:.95rem;line-height:1}.theme span.on{color:var(--bg)}' +
+  '.animate body,.animate .theme,.animate .theme span{transition:background-color .35s,color .35s,border-color .35s}' +
+  '.animate .theme i{transition:transform .35s cubic-bezier(.34,1.4,.64,1),background-color .35s}' +
+  '@media (prefers-reduced-motion:reduce){.animate *{transition:none!important}}' }));
+
+const knob = el("i");
+const icons = ["☀\uFE0E", "●", "☾"].map(textContent => el("span", { textContent }));
+const toggle = el("button", { className: "theme", type: "button", onclick: () => {
+  step = (step + 1) % STEPS.length;
+  showTheme();
+  chrome.storage.local.set({ themeStep: step });
+} }, knob, ...icons);
+document.body.prepend(toggle);
+
+function showTheme() {
+  const at = STEPS[step];
+  document.documentElement.dataset.theme = THEMES[at];
+  knob.style.transform = `translateX(${at * 100}%)`;
+  icons.forEach((icon, i) => icon.classList.toggle("on", i === at));
+  toggle.ariaLabel = toggle.title = `Theme: ${THEMES[at]}. Click to change.`;
+}
+
+chrome.storage.local.get("themeStep").then(({ themeStep = 0 }) => {
+  step = themeStep;
+  showTheme();
+  // animate only after the saved theme is in place, so opening the page doesn't slide
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.add("animate")));
+});
