@@ -5,7 +5,7 @@ const AI_OPTS = {
   expectedInputs: [{ type: "text", languages: ["en"] }],
   expectedOutputs: [{ type: "text", languages: ["en"] }]
 };
-let draft = [], controller = null, already = [], savedTasks = [];
+let draft = [], controller = null, already = [], savedTasks = [], scanned = [];
 const openTasks = () => savedTasks.filter(t => !t.done);
 const isSaved = name => openTasks().some(t => t.name.toLowerCase() === name.toLowerCase());
 const say = text => $("status").textContent = text;
@@ -147,6 +147,7 @@ $("scan").onclick = async () => {
     savedTasks = tasks;
     const known = savedUrls(tasks);
     const items = dedupe(tabs);
+    scanned = items;
     already = items.filter(t => known.has(cleanUrl(t.url)));
     units = makeUnits(items.filter(t => !known.has(cleanUrl(t.url))));
     draft = [];
@@ -185,8 +186,8 @@ const byTitle = list => [...list].sort((a, b) => a.title.localeCompare(b.title))
 const link = t => el("a", { href: t.url, target: "_blank", textContent: t.title });
 const count = t => t.copies.length > 1 ? ` (${t.copies.length})` : "";
 
-// Undo and redo: up to 5 steps, shared by the draft and the saved list
-const DEPTH = 5, undoStack = [], redoStack = [];
+// Undo and redo: up to 10 steps, shared by the draft and the saved list
+const DEPTH = 10, undoStack = [], redoStack = [];
 const copyDraft = () => draft.map(g => ({ ...g, items: [...g.items] }));
 
 function record(kind, state) {
@@ -229,6 +230,10 @@ function regroup() {
 
 function moveLink(from, item, choice) {
   record("draft", copyDraft());
+  if (choice === "delete") {
+    from.items.splice(from.items.indexOf(item), 1);
+    return regroup();
+  }
   const saved = choice.startsWith("saved:");
   const name = saved ? choice.slice(6) : item.title.slice(0, 60);
   const to = choice === "new" || saved ? { name, items: [], keep: true } : draft[+choice];
@@ -242,6 +247,7 @@ function moveLink(from, item, choice) {
 function menu(title, choices, onPick) {
   return el("select", { ariaLabel: "Move " + title, title: "Move", onchange: e => onPick(e.target.value) },
     el("option", { value: "", textContent: "⋯", hidden: true, selected: true }),
+    el("option", { value: "delete", textContent: "Remove Tab" }),
     el("optgroup", { label: "Move to" }, el("option", { value: "new", textContent: "New group" }),
       ...choices.map(c => el("option", c))));
 }
@@ -350,7 +356,10 @@ async function save(close) {
   let message = "Saved. Your tabs are still open.";
   if (close) {
     const now = new Map((await getTabs()).map(t => [t.id, t.url]));
-    const ids = [...draft.flatMap(g => g.items), ...already].flatMap(t => t.copies).filter(c => now.get(c.id) === c.url).map(c => c.id);
+    const ids = scanned.flatMap(t => t.copies).filter(c => now.get(c.id) === c.url).map(c => c.id);
+    const blank = (await chrome.tabs.query({}))
+      .filter(t => !t.pinned && !t.incognito && (t.pendingUrl || t.url) === "chrome://newtab/");
+    ids.push(...blank.map(t => t.id));
     await Promise.allSettled(ids.map(id => chrome.tabs.remove(id)));
     message = `Saved, and closed ${ids.length} tabs.`;
   }
@@ -376,7 +385,12 @@ function moveSaved(fromKey, url, choice) {
     const from = all.find(t => t.key === fromKey);
     const item = from?.tabs.find(t => t.url === url);
     let to = all.find(t => t.key === choice);
-    if (!item || (choice !== "new" && !to)) return all;
+    if (!item) return all;
+    if (choice === "delete") {
+      from.tabs.splice(from.tabs.indexOf(item), 1);
+      return all.filter(t => t.tabs.length);
+    }
+    if (choice !== "new" && !to) return all;
     if (choice === "new") {
       to = { key: crypto.randomUUID(), name: item.title.slice(0, 60), tabs: [], done: from.done };
       all.splice(all.indexOf(from) + 1, 0, to);
@@ -476,15 +490,17 @@ let step = 0;
 document.head.append(el("style", { textContent:
   ':root[data-theme="light"]{color-scheme:light;--bg:#ffffff;--fg:#1c1c1e;--mute:#5f6368;--line:#d5d7da;--go:#1a5fd0}' +
   ':root[data-theme="dark"]{color-scheme:dark;--bg:#121212;--fg:#ececec;--mute:#a0a0a0;--line:#383838;--go:#8ab4f8}' +
-  '.theme{position:fixed;top:1rem;right:1rem;width:6rem;height:2rem;padding:0;display:grid;grid-template-columns:repeat(3,1fr);place-items:center;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--mute);font:inherit;z-index:2}' +
-  '.theme i{position:absolute;top:2px;left:2px;width:calc((6rem - 6px)/3);height:calc(2rem - 6px);border-radius:99px;background:var(--go)}' +
-  '.theme span{position:relative;font-size:.95rem;line-height:1}.theme span.on{color:var(--bg)}' +
+  '.theme{position:fixed;top:1rem;right:1rem;width:4rem;height:1.8rem;padding:0 .35rem;display:flex;justify-content:space-between;align-items:center;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--mute);font:inherit;z-index:2}' +
+  '.theme i{position:absolute;top:2px;left:2px;width:calc(1.8rem - 6px);height:calc(1.8rem - 6px);border-radius:50%;background:var(--go)}' +
+  '.theme span{position:relative;width:1rem;text-align:center;font-size:.9rem;line-height:1}.theme span.on{color:var(--bg)}' +
+  ':root[data-theme="green"] .theme{background:var(--go);border-color:var(--go);color:var(--bg)}' +
+  ':root[data-theme="green"] .theme i{opacity:0}' +
   '.animate body,.animate .theme,.animate .theme span{transition:background-color .35s,color .35s,border-color .35s}' +
-  '.animate .theme i{transition:transform .35s cubic-bezier(.34,1.4,.64,1),background-color .35s}' +
+  '.animate .theme i{transition:transform .35s cubic-bezier(.34,1.4,.64,1),background-color .35s,opacity .35s}' +
   '@media (prefers-reduced-motion:reduce){.animate *{transition:none!important}}' }));
 
 const knob = el("i");
-const icons = ["☀\uFE0E", "●", "☾"].map(textContent => el("span", { textContent }));
+const icons = ["☀\uFE0E", "", "☾"].map(textContent => el("span", { textContent }));
 const toggle = el("button", { className: "theme", type: "button", onclick: () => {
   step = (step + 1) % STEPS.length;
   showTheme();
@@ -495,7 +511,7 @@ document.body.prepend(toggle);
 function showTheme() {
   const at = STEPS[step];
   document.documentElement.dataset.theme = THEMES[at];
-  knob.style.transform = `translateX(${at * 100}%)`;
+  knob.style.transform = `translateX(calc((4rem - 1.8rem) / 2 * ${at}))`;
   icons.forEach((icon, i) => icon.classList.toggle("on", i === at));
   toggle.ariaLabel = toggle.title = `Theme: ${THEMES[at]}. Click to change.`;
 }
