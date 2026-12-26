@@ -6,7 +6,7 @@ const AI_OPTS = {
   expectedInputs: [{ type: "text", languages: ["en"] }],
   expectedOutputs: [{ type: "text", languages: ["en"] }]
 };
-let draft = [], dragged = null, touched = false, controller = null;
+let draft = [], dragged = null, touched = false, controller = null, already = [];
 const say = text => $("status").textContent = text;
 
 document.head.append(Object.assign(document.createElement("style"), { textContent:
@@ -23,6 +23,8 @@ function cleanUrl(url) {
   if (u.hash && !/[\/=]|inbox/.test(u.hash)) u.hash = "";
   return u.href;
 }
+
+const savedUrls = tasks => new Set(tasks.flatMap(t => t.tabs.map(tab => cleanUrl(tab.url))));
 
 function siteOf(url) {
   const host = new URL(url).hostname.replace(/^www\./, "");
@@ -107,7 +109,11 @@ $("scan").onclick = async () => {
   pending.catch(() => {});
   try {
     const tabs = await getTabs();
-    const units = makeUnits(dedupe(tabs));
+    const { tasks = [] } = await chrome.storage.local.get("tasks");
+    const known = savedUrls(tasks);
+    const items = dedupe(tabs);
+    already = items.filter(t => known.has(cleanUrl(t.url)));
+    const units = makeUnits(items.filter(t => !known.has(cleanUrl(t.url))));
     draft = group(units, []);
     showDraft();
     if (!tabs.length) return say("No tabs to sort.");
@@ -138,7 +144,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 const link = t => el("a", { href: t.url, target: "_blank", textContent: t.title });
-const count = t => (t.count || t.copies?.length || 1) > 1 ? ` (${t.count || t.copies.length})` : "";
+const count = t => t.copies.length > 1 ? ` (${t.copies.length})` : "";
 
 // target is a group, or null to split into a new one
 function drop(target) {
@@ -171,7 +177,7 @@ function draggable(node, from, item) {
 }
 
 function showDraft() {
-  if (!draft.length) return $("draft").replaceChildren();
+  if (!draft.length && !already.length) return $("draft").replaceChildren();
   const sections = draft.map(g => dropZone(draggable(el("section", {},
     el("div", { className: "head" },
       el("input", { type: "checkbox", checked: g.keep, ariaLabel: "Save and close this group", onchange: e => { g.keep = e.target.checked; touched = true; } }),
@@ -180,6 +186,9 @@ function showDraft() {
   $("draft").replaceChildren(
     el("p", { textContent: "Drag a group onto another to combine them. Drag one link to move it." }),
     ...sections,
+    ...(already.length ? [el("section", {},
+      el("strong", { textContent: "Already on your list (will be closed, not added again)" }),
+      el("ul", {}, ...already.map(t => el("li", {}, link(t), count(t)))))] : []),
     dropZone(el("div", { className: "newzone", textContent: "Drop a link here to split it into a new group" }), null),
     el("button", { textContent: "Save list and close tabs", onclick: saveAndClose }));
 }
@@ -190,8 +199,17 @@ async function saveAndClose(event) {
   const chosen = draft.filter(g => g.keep);
   try {
     const { tasks = [] } = await chrome.storage.local.get("tasks");
-    const added = chosen.map(g => ({ key: crypto.randomUUID(), name: g.name || "Untitled task",
-      tabs: g.items.map(t => ({ title: t.title, url: t.url, count: t.copies.length })) }));
+    const known = savedUrls(tasks);
+    const added = [];
+    for (const g of chosen) {
+      const fresh = g.items.filter(t => !known.has(cleanUrl(t.url)))
+        .map(t => ({ title: t.title, url: t.url }));
+      if (!fresh.length) continue;
+      const name = g.name || "Untitled task";
+      const same = [...tasks, ...added].find(t => t.name.toLowerCase() === name.toLowerCase());
+      if (same) same.tabs.push(...fresh);
+      else added.push({ key: crypto.randomUUID(), name, tabs: fresh });
+    }
     await chrome.storage.local.set({ tasks: [...added, ...tasks] });
   } catch (e) {
     say("Saving failed, so no tabs were closed: " + e.message);
@@ -199,9 +217,10 @@ async function saveAndClose(event) {
     return;
   }
   const now = new Map((await getTabs()).map(t => [t.id, t.url]));
-  const ids = chosen.flatMap(g => g.items).flatMap(t => t.copies).filter(c => now.get(c.id) === c.url).map(c => c.id);
+  const ids = [...chosen.flatMap(g => g.items), ...already].flatMap(t => t.copies).filter(c => now.get(c.id) === c.url).map(c => c.id);
   await Promise.allSettled(ids.map(id => chrome.tabs.remove(id)));
   draft = [];
+  already = [];
   showDraft();
   say(`Saved, and closed ${ids.length} tabs.`);
   showSaved();
@@ -217,7 +236,7 @@ async function showSaved() {
         showSaved();
       } }),
       el("strong", { textContent: task.name })),
-    el("ul", {}, ...task.tabs.map(t => el("li", {}, link(t), count(t)))))));
+    el("ul", {}, ...task.tabs.map(t => el("li", {}, link(t)))))));
   if (!tasks.length) $("saved").append(el("p", { textContent: "Nothing saved yet." }));
 }
 showSaved();
