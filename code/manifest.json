@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Tab to To-do",
+  "name": "TabAway",
   "version": "0.1.0",
   "description": "Turn open tabs into a to-do list, then close them.",
   "minimum_chrome_version": "138",
